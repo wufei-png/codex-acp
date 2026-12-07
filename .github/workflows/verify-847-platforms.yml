@@ -1,0 +1,37 @@
+name: Verify app-server shutdown for issue 847
+on:
+  push:
+    branches: [verify/847-native-app-server-shutdown]
+permissions:
+  contents: read
+jobs:
+  shutdown:
+    name: ${{ matrix.os }} / Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            node: '24'
+          - os: macos-15
+            node: '24'
+          - os: windows-latest
+            node: '24'
+          - os: ubuntu-24.04
+            node: '22.14.0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: '23e3fa48a8d9326dc5c2c0639afe21b54abe830b'
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '${{ matrix.node }}'
+      - run: git rev-parse HEAD
+      - run: node -p "process.platform + ' ' + process.arch + ' ' + process.version + ' execve=' + typeof process.execve"
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test -- src/__tests__/app-server-recovery/CodexAppServerSupervisor.test.ts src/__tests__/app-server-recovery/recovery.test.ts
+      - run: node node_modules/vitest/vitest.mjs run src/__tests__/integration/app-server-shutdown.test.ts --reporter=verbose
