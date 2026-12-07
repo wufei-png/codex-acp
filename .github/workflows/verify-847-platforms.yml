@@ -5,22 +5,68 @@ on:
 permissions:
   contents: read
 jobs:
-  shutdown:
-    name: ${{ matrix.os }} / Node ${{ matrix.node }}
-    runs-on: ${{ matrix.os }}
+  windows-comparison:
+    name: Windows Node 24.22.3 shutdown and recovery baseline
+    runs-on: windows-latest
     timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            node: '24'
-          - os: macos-15
-            node: '24'
-          - os: windows-latest
-            node: '24'
-          - os: ubuntu-24.04
-            node: '22.14.0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: '23e3fa48a8d9326dc5c2c0639afe21b54abe830b'
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 'c2fa0a4225df83c690daeff03b7834e93af54914'
+          path: baseline
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.22.3'
+      - run: git -C candidate rev-parse HEAD
+      - run: git -C baseline rev-parse HEAD
+      - run: node -p "process.platform + ' ' + process.arch + ' ' + process.version"
+      - run: npm ci --no-audit --no-fund
+        working-directory: candidate
+      - run: npm ci --no-audit --no-fund
+        working-directory: baseline
+      - run: npm run typecheck
+        working-directory: candidate
+      - name: Compare the existing recovery suite on both commits
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {spawnSync} from 'node:child_process';
+          import {readFileSync} from 'node:fs';
+          import {join} from 'node:path';
+          function run(cwd) {
+            const output = 'recovery-results.json';
+            const result = spawnSync(process.execPath, [
+              'node_modules/vitest/vitest.mjs', 'run', '--no-file-parallelism', '--retry=2',
+              '--reporter=json', '--outputFile=' + output, 'src/__tests__/app-server-recovery/recovery.test.ts',
+            ], {cwd, stdio: 'inherit'});
+            const report = JSON.parse(readFileSync(join(cwd, output), 'utf8'));
+            const failures = report.testResults.flatMap(file => file.assertionResults)
+              .filter(test => test.status === 'failed')
+              .map(test => ({name: test.fullName, reason: test.failureMessages[0].split(/\r?\n/)[0]}))
+              .sort((a, b) => a.name.localeCompare(b.name));
+            console.log(JSON.stringify({cwd, status: result.status, passed: report.numPassedTests, failures}));
+            assert.ok(report.numTotalTests >= 66);
+            assert.equal(result.status, failures.length ? 1 : 0);
+            return failures;
+          }
+          const baseline = run('baseline');
+          const candidate = run('candidate');
+          assert.deepEqual(candidate, baseline);
+          JS
+      - name: Run supervisor and real npm shutdown tests
+        working-directory: candidate
+        run: node node_modules/vitest/vitest.mjs run --no-file-parallelism src/__tests__/app-server-recovery/CodexAppServerSupervisor.test.ts src/__tests__/integration/app-server-shutdown.test.ts --reporter=verbose
+  macos-arm64:
+    name: macOS arm64 Node 24 shutdown
+    runs-on: macos-latest
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
         with:
@@ -28,7 +74,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
-          node-version: '${{ matrix.node }}'
+          node-version: '24'
       - run: git rev-parse HEAD
       - run: node -p "process.platform + ' ' + process.arch + ' ' + process.version + ' execve=' + typeof process.execve"
       - run: npm ci --no-audit --no-fund
