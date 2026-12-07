@@ -13,6 +13,8 @@ const require = createRequire(import.meta.url);
 export interface CodexConnection {
     readonly connection: MessageConnection
     readonly process: ChildProcessWithoutNullStreams;
+    /** This launch keeps the native app-server in the tracked child on a POSIX platform. */
+    readonly canForceKill?: boolean;
     /**
      * Settles once the connection has handled every message that the process wrote before its stdout ended.
      * `CodexAppServerSupervisor` waits for it before it disposes the connection of a dead process.
@@ -49,6 +51,10 @@ export function startCodexConnection(
         const bundledCodexPath = require.resolve("@openai/codex/bin/codex.js");
         codex = spawn(process.execPath, [bundledCodexPath, ...appServerStartupArgs], {env: spawnEnv});
     }
+    // The bundled launcher uses execve on supported Node runtimes.
+    // Custom paths and Node preloads can leave a forwarding process in the tracked PID.
+    const canForceKill = !codexPath && (process.platform === "linux" || process.platform === "darwin")
+        && process.versions["bun"] === undefined && typeof process.execve === "function" && !spawnEnv["NODE_OPTIONS"];
 
     attachLogs(codex);
     // A write to a process that is dying fails with EPIPE. Without a listener that error would end the adapter.
@@ -76,7 +82,7 @@ export function startCodexConnection(
         });
     }
 
-    return {connection: connection, process: codex, drained};
+    return {connection, process: codex, drained, canForceKill};
 }
 
 /**
